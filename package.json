@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-links",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "Visual multi-workspace groups and automatic project context for DeepSeek Harness.",
   "type": "module",
   "exports": {
@@ -27,7 +27,7 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.2-rc.3 <0.3.0"
+    "dsh": ">=0.2.2-rc.3 <0.5.0-0"
   },
   "dsh": {
     "bundle": {

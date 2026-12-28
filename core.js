@@ -148,7 +148,9 @@ export function deleteRelation(relations, left, right) {
 }
 
 function registryByPath(workspaces) {
-  return new Map(workspaces.map(workspace => [pathKey(workspace.path), workspace]))
+  return new Map(workspaces
+    .filter(workspace => typeof workspace.path === 'string' && workspace.path.length > 0)
+    .map(workspace => [pathKey(workspace.path), workspace]))
 }
 
 function publicEndpoint(endpoint, registry) {
@@ -196,7 +198,7 @@ export function buildWorkspaceView({ relations, cwd, originalCwd, workspaces = [
 
   if (current === undefined) {
     const registered = workspaces
-      .filter(workspace => containsPath(workspace.path, cwd) || containsPath(workspace.path, originalCwd))
+      .filter(workspace => typeof workspace.path === 'string' && (containsPath(workspace.path, cwd) || containsPath(workspace.path, originalCwd)))
       .sort((left, right) => right.path.length - left.path.length)[0]
     current = registered === undefined
       ? { path: path.normalize(path.resolve(cwd)) }

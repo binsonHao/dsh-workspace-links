@@ -319,3 +319,130 @@ test('可视化 Host 操作无需会话，支持编辑清空并与列表、解�
   assert.equal(removed.status, 'removed')
   assert.equal(harness(updatedReload.getConfig().relations).operations.list().relations.length, 0)
 })
+
+
+// ---- DSH 0.4 compatibility: Workspace no longer carries path/status; the directory lives on its default environment ----
+
+function environmentWorkspace(id, title, directory, environmentId) {
+  return { id, title, defaultEnvironmentId: environmentId, sessionIds: [] }
+}
+
+function environmentHarness(initialRelations = [], cwd = frontend) {
+  let savedConfig = { relations: initialRelations }
+  let prompt
+  let tool
+  const directories = new Map([[`env-${frontend}`, frontend], [`env-${backend}`, backend], [`env-${mobile}`, mobile]])
+  const workspaces = [
+    environmentWorkspace('id-env-frontend', '商城前端', frontend, `env-${frontend}`),
+    environmentWorkspace('id-env-backend', '商城后端', backend, `env-${backend}`),
+    environmentWorkspace('id-env-mobile', '商城移动端', mobile, `env-${mobile}`),
+  ]
+  const directoryOf = workspace => directories.get(workspace.defaultEnvironmentId)
+  const ctx = {
+    fiber: { entry: { id: 'workspace-links' } },
+    effect(callback) { callback() },
+    systemPrompt: { context(definition) { prompt = definition; return () => {} } },
+    tools: { register(definition) { tool = definition; return () => {} } },
+    workingDirectory: { get(session) { return session.cwd } },
+    workspaceRegistry: {
+      list() { return workspaces },
+      environments: {
+        mainDirectory(environmentId) {
+          if (!directories.has(environmentId)) throw new Error(`unknown environment ${environmentId}`)
+          return directories.get(environmentId)
+        },
+      },
+      async create(pathValue, title) {
+        const normalized = canonicalPath(pathValue)
+        const existing = workspaces.find(item => directoryOf(item).toLowerCase() === normalized.toLowerCase())
+        if (existing) return existing
+        const environmentId = `env-${normalized}`
+        directories.set(environmentId, normalized)
+        const created = environmentWorkspace(`id-${normalized}`, title ?? path.basename(normalized), normalized, environmentId)
+        workspaces.push(created)
+        return created
+      },
+      async resolveByPath(pathValue) {
+        const normalized = canonicalPath(pathValue)
+        return workspaces.find(item => directoryOf(item).toLowerCase() === normalized.toLowerCase())
+      },
+    },
+    configEditor: {
+      async edit(_entry, change) {
+        savedConfig = change(structuredClone(savedConfig), {})
+      },
+    },
+  }
+  const operations = installWorkspaceRuntime(ctx, structuredClone(savedConfig))
+  const agent = { session: { cwd, header: { cwd } } }
+  const exec = { agent, signal: new AbortController().signal }
+  return {
+    agent, exec,
+    get prompt() { return prompt },
+    get tool() { return tool },
+    operations,
+    getConfig: () => savedConfig,
+    // Simulate the plugin reload the Host performs after a profile config edit so a view sees the persisted relations.
+    reload() {
+      const operations = installWorkspaceRuntime(ctx, structuredClone(savedConfig))
+      return { agent, exec, operations, get prompt() { return prompt }, get tool() { return tool } }
+    },
+  }
+}
+
+test('DSH 0.4 注册表实体：列表返回默认环境主目录，可建立并解除关联', async () => {
+  const current = environmentHarness([])
+  const listed = await current.operations.list()
+  assert.deepEqual(listed.workspaces.map(item => item.path), [frontend, backend, mobile])
+  assert.equal(listed.workspaces.length, 3)
+  const created = await current.operations.save({
+    aPath: frontend, bPath: backend, aName: '前端', bName: '后端', role: undefined, description: '0.4 环境分组',
+  })
+  assert.equal(created.action, 'created')
+  assert.deepEqual(created.relation.workspaces.map(item => item.path), [frontend, backend])
+  assert.deepEqual(current.getConfig().relations[0].workspaces.map(item => item.path), [frontend, backend])
+  const reloaded = current.reload()
+  const view = reloaded.operations.viewFor(reloaded.agent)
+  assert.equal(view.current.path, frontend)
+  assert.equal(view.related[0].path, backend)
+  assert.match(reloaded.prompt.text({ agent: reloaded.agent }), /0\.4 环境分组/)
+  const removed = await current.operations.remove({ aPath: backend, bPath: frontend })
+  assert.equal(removed.status, 'removed')
+  assert.deepEqual(removed.paths, [backend, frontend])
+  assert.equal(current.getConfig().relations.length, 0)
+})
+
+test('DSH 0.4 注册表实体：AI 工具 link/list/group 使用默认环境目录', async () => {
+  const current = environmentHarness([])
+  const initial = JSON.parse(await current.tool.execute({ action: 'list' }, current.exec))
+  assert.equal(initial.currentWorkspace.path, frontend)
+  assert.equal(initial.registeredWorkspaces.length, 3)
+  const raw = await current.tool.execute({ action: 'link', path: backend, role: '后端' }, current.exec)
+  const result = JSON.parse(raw)
+  assert.equal(result.status, 'saved')
+  assert.deepEqual(current.getConfig().relations[0].workspaces.map(item => item.path), [frontend, backend])
+  const reloaded = environmentHarness(current.getConfig().relations)
+  const context = reloaded.prompt.text({ agent: reloaded.agent })
+  assert.match(context, /商城后端/)
+  assert.match(context, /商城后端/)
+})
+
+
+test('core 视图与注册表实体共存：忽略无 path 的条目且仍按配置匹配', () => {
+  const entity = environmentWorkspace('id-x', 'X', frontend, 'env-x')
+  const view = buildWorkspaceView({
+    relations: normalizeRelations([relation()]),
+    cwd: frontend,
+    originalCwd: frontend,
+    workspaces: [entity],
+  })
+  assert.equal(view.current.path, frontend)
+  assert.equal(view.related[0].path, backend)
+  const bare = buildWorkspaceView({
+    relations: [],
+    cwd: frontend,
+    originalCwd: frontend,
+    workspaces: [entity],
+  })
+  assert.equal(bare.current.path, frontend)
+})

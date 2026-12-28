@@ -36,15 +36,25 @@ function publicWorkspace(workspace) {
   return { id: workspace.id, name: workspace.title, path: workspace.path }
 }
 
+/** Directory of the registry entity: DSH 0.4 stores it on the default environment, older releases directly on the workspace. */
+function workspaceDirectory(ctx, workspace) {
+  return workspace.path ?? ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
+}
+
 export function createWorkspaceOperations(ctx, config = {}) {
   const relations = normalizeRelations(config.relations)
   const registryWorkspaces = () => ctx.workspaceRegistry.list()
-  const registeredWorkspaces = () => registryWorkspaces().map(publicWorkspace)
+  const registeredWorkspaces = () => registryWorkspaces().map(workspace => ({
+    id: workspace.id,
+    name: workspace.title,
+    title: workspace.title,
+    path: workspaceDirectory(ctx, workspace),
+  }))
   const viewFor = (agent) => buildWorkspaceView({
     relations,
     cwd: ctx.workingDirectory.get(agent.session),
     originalCwd: agent.session.header.cwd,
-    workspaces: registryWorkspaces(),
+    workspaces: registeredWorkspaces(),
   })
 
   const editRelations = async (change) => {
@@ -115,22 +125,23 @@ export function createWorkspaceOperations(ctx, config = {}) {
     }
     for (let left = 0; left < entities.length; left++) {
       for (let right = left + 1; right < entities.length; right++) {
-        if (samePath(entities[left].path, entities[right].path)) throw new Error('关联组不能包含重复的工作区')
+        if (samePath(workspaceDirectory(ctx, entities[left]), workspaceDirectory(ctx, entities[right]))) throw new Error('关联组不能包含重复的工作区')
       }
     }
 
     const outcome = await editRelations(currentRelations => {
       const candidate = {
-        workspaces: entities.map(entity => ({ path: entity.path })),
+        workspaces: entities.map(entity => ({ path: workspaceDirectory(ctx, entity) })),
       }
       const existing = originalKey === undefined
         ? currentRelations.find(item => relationKey(item) === relationKey(candidate))
         : currentRelations.find(item => relationKey(item) === originalKey)
       const workspaces = entities.map((entity, index) => {
         const patch = requested[index]
-        const old = existing?.workspaces.find(item => samePath(item.path, entity.path))
+        const directory = workspaceDirectory(ctx, entity)
+        const old = existing?.workspaces.find(item => samePath(item.path, directory))
         const workspace = {
-          path: entity.path,
+          path: directory,
           name: patch.name.set ? (patch.name.value ?? entity.title) : (old?.name ?? entity.title),
         }
         const role = patch.role.set ? patch.role.value : old?.role
@@ -149,7 +160,7 @@ export function createWorkspaceOperations(ctx, config = {}) {
   const canonicalForRemove = async (value) => {
     try {
       const entity = await ctx.workspaceRegistry.resolveByPath(value)
-      return entity?.path ?? value
+      return entity === undefined ? value : workspaceDirectory(ctx, entity)
     } catch {
       // An unavailable directory must not prevent removal of a stale relation.
       return path.normalize(path.resolve(value))
